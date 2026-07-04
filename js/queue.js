@@ -52,11 +52,15 @@ export function buildQueue({ topicResults, knobs, avoidChannelIds, seenVideoIds 
   const bench = new Map();
   const notes = [];
   const sessionChannels = new Map();
+  const pickedVideoIds = new Set(); // the same video can match several topics
 
   for (const { topic, candidates } of shuffle(topicResults)) {
     const perTopicChannels = new Map();
     const eligible = shuffle(candidates).filter(
-      (c) => !avoidChannelIds.has(c.channelId) && !seenVideoIds.has(c.videoId)
+      (c) =>
+        !avoidChannelIds.has(c.channelId) &&
+        !seenVideoIds.has(c.videoId) &&
+        !pickedVideoIds.has(c.videoId)
     );
     // Sort by bucket distance (stable within distance thanks to pre-shuffle).
     eligible.sort(
@@ -70,6 +74,7 @@ export function buildQueue({ topicResults, knobs, avoidChannelIds, seenVideoIds 
       if (!channelOk(c, null, perTopicChannels, sessionChannels)) continue;
       if (bucketDistance(c.bucket, knobs.buckets) > 0) relaxed = true;
       picked.push(c);
+      pickedVideoIds.add(c.videoId);
       perTopicChannels.set(c.channelId, (perTopicChannels.get(c.channelId) || 0) + 1);
       sessionChannels.set(c.channelId, (sessionChannels.get(c.channelId) || 0) + 1);
     }
@@ -101,13 +106,15 @@ export function buildQueue({ topicResults, knobs, avoidChannelIds, seenVideoIds 
   return { items, bench, notes };
 }
 
-// Pull a replacement for a topic from the bench, honoring channel constraints
-// against the videos currently in the queue.
-export function refillFromBench(topicId, bench, currentItems, knobs) {
+// Pull a replacement for a topic from the bench, honoring channel/dedupe
+// constraints against the videos currently in the queue.
+export function refillFromBench(topicId, topicLabel, bench, currentItems, knobs, avoidChannelIds = null) {
   const spares = bench.get(topicId) || [];
   const sessionChannels = new Map();
   const perTopicChannels = new Map();
+  const currentIds = new Set();
   for (const it of currentItems) {
+    currentIds.add(it.videoId);
     sessionChannels.set(it.channelId, (sessionChannels.get(it.channelId) || 0) + 1);
     if (it.topicId === topicId) {
       perTopicChannels.set(it.channelId, (perTopicChannels.get(it.channelId) || 0) + 1);
@@ -115,16 +122,14 @@ export function refillFromBench(topicId, bench, currentItems, knobs) {
   }
   const idx = spares.findIndex(
     (c) =>
-      (perTopicChannels.get(c.channelId) || 0) < 1 && (sessionChannels.get(c.channelId) || 0) < 2
+      (perTopicChannels.get(c.channelId) || 0) < 1 &&
+      (sessionChannels.get(c.channelId) || 0) < 2 &&
+      !currentIds.has(c.videoId) &&
+      !(avoidChannelIds && avoidChannelIds.has(c.channelId))
   );
   if (idx === -1) return null;
   const [c] = spares.splice(idx, 1);
-  return { ...c, topicId, topicLabel: findTopicLabel(currentItems, topicId), targetSec: computeTarget(c.durationSec, knobs) };
-}
-
-function findTopicLabel(items, topicId) {
-  const it = items.find((i) => i.topicId === topicId);
-  return it ? it.topicLabel : topicId;
+  return { ...c, topicId, topicLabel, targetSec: computeTarget(c.durationSec, knobs) };
 }
 
 export function estimateSeconds(items) {

@@ -94,14 +94,6 @@ export const storage = {
     ledger.push(...entries);
     write(KEYS.ledger, ledger);
   },
-  updateLedgerEntry(videoId, sessionId, patch) {
-    const ledger = this.getLedger();
-    const entry = ledger.find((e) => e.videoId === videoId && e.sessionId === sessionId);
-    if (entry) {
-      Object.assign(entry, patch);
-      write(KEYS.ledger, ledger);
-    }
-  },
   clearLedger() {
     write(KEYS.ledger, []);
   },

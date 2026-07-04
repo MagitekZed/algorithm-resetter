@@ -25,6 +25,7 @@ let queueState = null; // { items, bench, notes }
 let session = null; // { items, index, sessionId, mode, wizardShown }
 let engine = null;
 let paused = false;
+let needsReplay = false; // current item must be replayed (not just resumed) on Resume
 
 // ---------- tiny helpers ----------
 
@@ -157,10 +158,15 @@ function addCustomTopic() {
   const input = $('custom-topic-input');
   const label = input.value.trim();
   if (!label) return;
-  const id = 'custom-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  if (findTopic(id)) {
+  if (settings.customTopics.some((t) => t.label.toLowerCase() === label.toLowerCase())) {
     toast('That topic already exists.', 'warn');
     return;
+  }
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  let id = 'custom-' + slug;
+  if (!slug || findTopic(id)) {
+    // slug collision (e.g. "C++" vs "C#") or non-Latin label — uniquify
+    id = 'custom-' + (slug ? slug + '-' : '') + Date.now().toString(36);
   }
   settings.customTopics.push({ id, label, queries: [label] });
   saveSettings();
@@ -348,7 +354,14 @@ function renderQueue() {
       lastTopic = item.topicId;
       const head = document.createElement('div');
       head.className = 'queue-topic-head';
-      head.textContent = item.topicLabel;
+      const label = document.createElement('span');
+      label.textContent = item.topicLabel;
+      const reroll = document.createElement('button');
+      reroll.className = 'btn btn-ghost btn-sm';
+      reroll.textContent = '↻ Reroll';
+      reroll.title = 'Swap this whole topic for different videos (no extra API quota)';
+      reroll.addEventListener('click', () => rerollTopic(item.topicId, item.topicLabel));
+      head.append(label, reroll);
       list.appendChild(head);
     }
     list.appendChild(renderQueueItem(item, idx));
@@ -397,13 +410,71 @@ function renderQueueItem(item, idx) {
 function vetoItem(idx) {
   const item = queueState.items[idx];
   const others = queueState.items.filter((_, i) => i !== idx);
-  const replacement = refillFromBench(item.topicId, queueState.bench, others, settings.knobs);
+  const replacement = refillFromBench(
+    item.topicId,
+    item.topicLabel,
+    queueState.bench,
+    others,
+    settings.knobs
+  );
   if (replacement) {
     queueState.items[idx] = replacement;
   } else {
     queueState.items.splice(idx, 1);
     toast('No spare videos left for that topic — removed instead.', 'warn');
   }
+  renderQueue();
+}
+
+// Swap all of a topic's queued videos for fresh picks from its bench.
+function rerollTopic(topicId, topicLabel) {
+  const knobs = settings.knobs;
+  const current = queueState.items.filter((i) => i.topicId === topicId);
+  const others = queueState.items.filter((i) => i.topicId !== topicId);
+  const spares = queueState.bench.get(topicId) || [];
+  // Bench first so the reroll actually changes things; old picks are filler.
+  const pool = [...shuffle(spares), ...shuffle(current)];
+
+  const sessionChannels = new Map();
+  const otherIds = new Set();
+  for (const it of others) {
+    otherIds.add(it.videoId);
+    sessionChannels.set(it.channelId, (sessionChannels.get(it.channelId) || 0) + 1);
+  }
+  const perTopic = new Map();
+  const picks = [];
+  for (const c of pool) {
+    if (picks.length >= knobs.videosPerTopic) break;
+    if ((perTopic.get(c.channelId) || 0) >= 1) continue;
+    if ((sessionChannels.get(c.channelId) || 0) >= 2) continue;
+    if (otherIds.has(c.videoId)) continue;
+    picks.push(c);
+    perTopic.set(c.channelId, (perTopic.get(c.channelId) || 0) + 1);
+    sessionChannels.set(c.channelId, (sessionChannels.get(c.channelId) || 0) + 1);
+  }
+  if (picks.length === 0) {
+    toast('No alternatives left for that topic.', 'warn');
+    return;
+  }
+  const pickIds = new Set(picks.map((c) => c.videoId));
+  queueState.bench.set(topicId, pool.filter((c) => !pickIds.has(c.videoId)));
+
+  const newItems = picks.map((c) => ({
+    videoId: c.videoId,
+    title: c.title,
+    channelId: c.channelId,
+    channelTitle: c.channelTitle,
+    durationSec: c.durationSec,
+    viewCount: c.viewCount,
+    bucket: c.bucket,
+    publishedAt: c.publishedAt,
+    topicId,
+    topicLabel,
+    targetSec: computeTarget(c.durationSec, knobs),
+  }));
+  const firstIdx = queueState.items.findIndex((i) => i.topicId === topicId);
+  queueState.items = queueState.items.filter((i) => i.topicId !== topicId);
+  queueState.items.splice(firstIdx === -1 ? queueState.items.length : firstIdx, 0, ...newItems);
   renderQueue();
 }
 
@@ -471,6 +542,11 @@ async function playCurrent() {
     finishSession(false);
     return;
   }
+  // Every restart path (skip, ban, mode switch, resume-replay) funnels through
+  // here — clear any stale app-level pause so UI state matches playback.
+  paused = false;
+  $('btn-pause').textContent = 'Pause';
+
   const item = session.items[session.index];
   $('np-topic').textContent = item.topicLabel;
   $('np-title').textContent = item.title;
@@ -481,12 +557,14 @@ async function playCurrent() {
   try {
     await engine.play(item);
   } catch (e) {
+    // Don't cascade into fault-skipping the whole queue (e.g. the player
+    // script failed to load) — pause and let Resume retry this item.
+    needsReplay = true;
+    pauseSession();
     if (e instanceof PopupBlockedError) {
-      pauseSession();
       toast('Popup blocked — allow popups for this site, then press Resume.', 'error', 10000);
     } else {
-      toast('Player failed to start: ' + e.message, 'error', 8000);
-      onEngineFault(item, e.message);
+      toast(`Player failed to start (${e.message}) — press Resume to retry.`, 'error', 10000);
     }
   }
 }
@@ -513,28 +591,41 @@ function updateSessionProgress(currentWatched) {
 
 function onEngineDone(item, reason) {
   recordSeeded(item, reason);
-  advance();
+  advance(reason);
 }
 
 function onEngineFault(item, detail) {
   toast(`Skipped “${item.title}” (${detail}).`, 'warn', 6000);
-  // Try to swap in a replacement from the bench at the same position.
-  if (queueState && session) {
-    const replacement = refillFromBench(item.topicId, queueState.bench, session.items, settings.knobs);
-    if (replacement) {
-      session.items.splice(session.index + 1, 0, replacement);
-    }
-  }
+  refillCurrentTopic(item);
   recordSeeded(item, 'fault:' + detail);
-  advance();
+  advance('fault');
+}
+
+// Swap in a bench replacement for the given item's topic right after the
+// current position (used by faults and manual skips).
+function refillCurrentTopic(item) {
+  if (!queueState || !session) return;
+  const avoid = new Set(storage.getAvoid().channels.map((c) => c.id));
+  const replacement = refillFromBench(
+    item.topicId,
+    item.topicLabel,
+    queueState.bench,
+    session.items,
+    settings.knobs,
+    avoid
+  );
+  if (replacement) {
+    session.items.splice(session.index + 1, 0, replacement);
+  }
 }
 
 function onPopupClosed() {
+  needsReplay = true;
   pauseSession();
   toast('The popup was closed — press Resume to reopen and continue.', 'warn', 10000);
 }
 
-function recordSeeded(item, reason) {
+function recordSeeded(item, reason, openedForReal = false) {
   storage.addToLedger([
     {
       videoId: item.videoId,
@@ -547,19 +638,31 @@ function recordSeeded(item, reason) {
       ts: Date.now(),
       watchedTargetSec: item.targetSec,
       reason,
-      openedForReal: false,
+      openedForReal,
     },
   ]);
 }
 
-function advance() {
+function embedVerifiedFresh() {
+  const v = settings.verified.embed;
+  return !!(v && v.ok && Date.now() - (v.date || 0) < 30 * 86400 * 1000);
+}
+
+function advance(reason) {
   if (!session) return;
-  const wasFirst = session.index === 0;
+  const completed = session.items[session.index];
   session.index++;
   persistSession();
-  if (wasFirst && session.mode === 'embed' && !(settings.verified.embed && settings.verified.embed.ok) && !session.wizardShown) {
+  // Verify attribution after the first video that actually finished playing —
+  // faults/skips would make the "is it in your history?" question meaningless.
+  if (
+    !session.wizardShown &&
+    session.mode === 'embed' &&
+    (reason === 'target' || reason === 'ended') &&
+    !embedVerifiedFresh()
+  ) {
     session.wizardShown = true;
-    showWizard(session.items[0]);
+    showWizard(completed);
   }
   if (session.index >= session.items.length) {
     finishSession(false);
@@ -594,6 +697,13 @@ function resumeSession() {
   if (!session || !paused) return;
   paused = false;
   $('btn-pause').textContent = 'Pause';
+  if (needsReplay) {
+    // The current item never started (blocked popup, script failure) — replay
+    // it; the Resume click provides a fresh user gesture for window.open.
+    needsReplay = false;
+    playCurrent();
+    return;
+  }
   // If the popup was closed, replay the current item (reopens the window).
   if (session.mode === 'popup' && (!engine.win || engine.win.closed)) {
     playCurrent();
@@ -605,19 +715,20 @@ function resumeSession() {
 function skipCurrent() {
   if (!session) return;
   const item = session.items[session.index];
-  engine && engine.stopAll();
+  // interrupt() keeps the embed player / popup window alive for the next video.
+  engine && engine.interrupt();
+  refillCurrentTopic(item);
   recordSeeded(item, 'skipped');
-  advance();
+  advance('skipped');
 }
 
 function openForReal() {
   if (!session) return;
   const item = session.items[session.index];
   window.open(`https://www.youtube.com/watch?v=${encodeURIComponent(item.videoId)}`, '_blank', 'noopener');
-  storage.updateLedgerEntry(item.videoId, session.sessionId, { openedForReal: true });
-  engine && engine.stopAll();
-  recordSeeded(item, 'opened-for-real');
-  advance();
+  engine && engine.interrupt();
+  recordSeeded(item, 'opened-for-real', true);
+  advance('opened-for-real');
 }
 
 function banCurrentChannel() {
@@ -629,10 +740,16 @@ function banCurrentChannel() {
     storage.saveAvoid(avoid);
   }
   toast(`Banned “${item.channelTitle}” — it won't appear again.`);
-  // Drop any upcoming videos from that channel.
+  // Drop any upcoming videos from that channel, and purge it from the bench so
+  // fault/skip refills can't sneak it back in.
   session.items = session.items.filter(
     (it, i) => i <= session.index || it.channelId !== item.channelId
   );
+  if (queueState && queueState.bench) {
+    for (const [tid, spares] of queueState.bench) {
+      queueState.bench.set(tid, spares.filter((c) => c.channelId !== item.channelId));
+    }
+  }
   skipCurrent();
 }
 
@@ -760,10 +877,10 @@ function updateSignalBadge() {
     badge.textContent = '✓ first-party';
     badge.className = 'badge badge-ok';
     badge.title = 'Popup mode plays real youtube.com pages — views always land on your signed-in account.';
-  } else if (settings.verified.embed && settings.verified.embed.ok) {
+  } else if (embedVerifiedFresh()) {
     badge.textContent = '✓ verified';
     badge.className = 'badge badge-ok';
-    badge.title = 'You confirmed embedded views are landing in your watch history.';
+    badge.title = 'You confirmed embedded views are landing in your watch history (re-checked every 30 days).';
   } else {
     badge.textContent = '⚠ unverified';
     badge.className = 'badge badge-warn';

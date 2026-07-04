@@ -290,6 +290,9 @@ input[type="number"] { width: 62px; }
 
 #queue-list { display: flex; flex-direction: column; gap: 4px; }
 .queue-topic-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   margin: 12px 0 4px;
   font-size: 0.8rem;
   font-weight: 700;
@@ -297,6 +300,7 @@ input[type="number"] { width: 62px; }
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+.queue-topic-head .btn { text-transform: none; letter-spacing: normal; font-weight: 400; }
 .queue-item {
   display: flex;
   align-items: center;

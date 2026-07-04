@@ -82,10 +82,12 @@ export function bucketOf(viewCount) {
   return 'viral';
 }
 
-// Map the user's length range onto the search API's coarse videoDuration filter.
+// Map the user's length range onto the search API's coarse videoDuration
+// filter, which must be a SUPERSET of the range (post-filtering trims excess).
+// API buckets: short < 4 min, medium = 4-20 min inclusive, long > 20 min.
 function durationParam(minMinutes, maxMinutes) {
-  if (minMinutes >= 20) return 'long';
-  if (maxMinutes <= 4) return 'short';
+  if (minMinutes > 20) return 'long';
+  if (maxMinutes < 4) return 'short';
   if (minMinutes >= 4 && maxMinutes <= 20) return 'medium';
   return null; // range straddles the API's buckets; rely on post-filtering
 }
@@ -115,7 +117,7 @@ export async function searchTopic({ key, topic, knobs }) {
     videoEmbeddable: 'true',
     videoSyndicated: 'true',
     safeSearch: 'moderate',
-    order: onlyBig ? 'viewCount' : 'relevance',
+    order: onlyBig ? 'viewCount' : knobs.recency !== 'any' ? 'date' : 'relevance',
   };
   const dur = durationParam(knobs.minMinutes, knobs.maxMinutes);
   if (dur) searchParams.videoDuration = dur;

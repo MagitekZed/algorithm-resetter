@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Algorithm Resetter</title>
+  <meta name="description" content="Seed your YouTube watch history with curated-random videos to break out of recommendation bubbles.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔀</text></svg>">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <div id="resume-banner" hidden>
+    <span id="resume-text">You have an unfinished session.</span>
+    <button id="resume-yes" class="btn btn-accent btn-sm">Resume</button>
+    <button id="resume-no" class="btn btn-ghost btn-sm">Discard</button>
+  </div>
+
+  <header>
+    <div class="brand">
+      <h1>🔀 Algorithm Resetter</h1>
+      <p class="tagline">Feed your YouTube algorithm something new.</p>
+    </div>
+    <div class="header-actions">
+      <select id="preset-select" title="Load a preset">
+        <option value="">Presets…</option>
+      </select>
+      <button id="preset-save" class="btn btn-ghost btn-sm" title="Save current topics + knobs as a preset">Save</button>
+      <button id="preset-delete" class="btn btn-ghost btn-sm" title="Delete selected preset">Delete</button>
+      <button id="btn-history" class="btn btn-ghost btn-sm">History</button>
+      <button id="btn-settings" class="btn btn-ghost btn-sm">⚙ Settings</button>
+    </div>
+  </header>
+
+  <main class="layout">
+
+    <section id="setup-panel" class="panel">
+      <div class="panel-head">
+        <h2>Topics</h2>
+        <span id="selected-count" class="muted">0/5 selected</span>
+      </div>
+      <div id="chip-categories"></div>
+      <div class="custom-topic-row">
+        <input id="custom-topic-input" type="text" placeholder="Add your own topic (needs API key)…" maxlength="80">
+        <button id="custom-topic-add" class="btn btn-ghost btn-sm">Add</button>
+      </div>
+
+      <div class="panel-head knobs-head">
+        <h2>Knobs</h2>
+      </div>
+      <div class="knobs">
+        <label class="knob-row">
+          <span class="knob-label">Videos per topic</span>
+          <input id="knob-videos" type="range" min="1" max="10" step="1" value="4">
+          <output id="knob-videos-val">4</output>
+        </label>
+        <div class="knob-row">
+          <span class="knob-label">Video length</span>
+          <span class="length-inputs">
+            <input id="knob-min-len" type="number" min="1" max="120" value="5"> –
+            <input id="knob-max-len" type="number" min="2" max="240" value="15"> min
+          </span>
+        </div>
+        <div class="knob-row">
+          <span class="knob-label">Popularity</span>
+          <div id="knob-popularity" class="bucket-btns"></div>
+        </div>
+        <label class="knob-row">
+          <span class="knob-label">Uploaded</span>
+          <select id="knob-recency">
+            <option value="any">Any time</option>
+            <option value="year">This year</option>
+            <option value="month">This month</option>
+          </select>
+        </label>
+        <label class="knob-row">
+          <span class="knob-label">Watch portion</span>
+          <input id="knob-watchpct" type="range" min="30" max="100" step="5" value="55">
+          <output id="knob-watchpct-val">55%</output>
+        </label>
+        <label class="knob-row">
+          <span class="knob-label">Max minutes / video</span>
+          <input id="knob-maxper" type="number" min="2" max="30" value="8">
+        </label>
+        <label class="knob-row knob-check">
+          <input id="knob-wildcard" type="checkbox">
+          <span>Add a wildcard topic (random lane outside your picks)</span>
+        </label>
+      </div>
+
+      <button id="btn-shake" class="btn btn-accent btn-big">🔀 Shake It Up</button>
+      <p id="shake-quota" class="muted tiny"></p>
+    </section>
+
+    <section id="player-panel" class="panel">
+      <div class="panel-head">
+        <h2>Player</h2>
+        <span id="signal-badge" class="badge badge-warn" title="Have you verified that seeded videos land in your YouTube watch history?">⚠ unverified</span>
+      </div>
+
+      <div id="player-shell">
+        <div id="player-placeholder">
+          <p>Pick topics, shake, and start a session.<br>Videos play here — muted, auto-advancing.</p>
+        </div>
+        <div id="player-box" hidden><div id="yt-player"></div></div>
+      </div>
+
+      <div id="now-playing" hidden>
+        <span id="np-topic" class="badge badge-topic"></span>
+        <div class="np-text">
+          <div id="np-title"></div>
+          <div id="np-channel" class="muted"></div>
+        </div>
+      </div>
+
+      <div id="wizard-card" class="card" hidden></div>
+      <div id="summary-card" class="card" hidden></div>
+
+      <div id="progress-block" hidden>
+        <div class="progress-row">
+          <span id="video-progress-label" class="muted tiny">video 0:00 / 0:00</span>
+          <div class="bar"><div id="video-progress-fill"></div></div>
+        </div>
+        <div class="progress-row">
+          <span id="session-progress-label" class="muted tiny">session 0/0</span>
+          <div class="bar"><div id="session-progress-fill" class="fill-session"></div></div>
+        </div>
+      </div>
+
+      <div id="player-controls" hidden>
+        <button id="btn-pause" class="btn btn-ghost btn-sm">Pause</button>
+        <button id="btn-skip" class="btn btn-ghost btn-sm">Skip</button>
+        <button id="btn-open-real" class="btn btn-ghost btn-sm" title="Open on youtube.com in a new tab — great signal if it actually interests you">Open for real</button>
+        <button id="btn-ban-channel" class="btn btn-ghost btn-sm" title="Never include this channel again">Ban channel</button>
+        <button id="btn-stop" class="btn btn-danger btn-sm">Stop</button>
+      </div>
+
+      <div class="mode-row">
+        <span class="muted tiny">Player mode:</span>
+        <label class="tiny"><input type="radio" name="playerMode" value="embed" checked> Embedded</label>
+        <label class="tiny" title="Plays real youtube.com pages in a small popup — always counts toward your history"><input type="radio" name="playerMode" value="popup"> Popup</label>
+      </div>
+    </section>
+
+    <section id="queue-panel" class="panel panel-wide" hidden>
+      <div class="panel-head">
+        <h2>Queue</h2>
+        <span id="queue-estimate" class="muted"></span>
+      </div>
+      <div id="queue-notes"></div>
+      <div id="queue-list"></div>
+      <button id="btn-start" class="btn btn-accent btn-big">▶ Start Session</button>
+    </section>
+
+  </main>
+
+  <dialog id="dlg-settings">
+    <div class="dlg-head">
+      <h2>Settings</h2>
+      <form method="dialog"><button class="btn btn-ghost btn-sm">✕</button></form>
+    </div>
+
+    <h3>YouTube API key</h3>
+    <p class="muted tiny">Stored only in this browser. Sent only to Google's API.</p>
+    <div class="key-row">
+      <input id="api-key-input" type="password" placeholder="AIza..." autocomplete="off">
+      <button id="api-key-show" class="btn btn-ghost btn-sm" title="Show/hide">👁</button>
+      <button id="btn-key-save" class="btn btn-accent btn-sm">Save</button>
+      <button id="btn-key-test" class="btn btn-ghost btn-sm">Test</button>
+    </div>
+    <p id="key-status" class="tiny"></p>
+    <details class="walkthrough">
+      <summary>How to get a free key (~2 minutes)</summary>
+      <ol>
+        <li>Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a> and create a project (any name).</li>
+        <li>Go to <em>APIs &amp; Services → Library</em>, search for <strong>YouTube Data API v3</strong>, click <em>Enable</em>.</li>
+        <li>Go to <em>APIs &amp; Services → Credentials → Create credentials → API key</em>. Copy it here.</li>
+        <li>Recommended: click the key, restrict it to <em>HTTP referrers</em> with your site URL, and to the YouTube Data API only.</li>
+      </ol>
+      <p class="tiny muted">Free quota is 10,000 units/day; one shake uses ~100 per topic, so 20+ full sessions a day.</p>
+    </details>
+    <p id="settings-quota" class="muted tiny"></p>
+
+    <h3>Banned channels</h3>
+    <p class="muted tiny">Never included in queues. Add them with “Ban channel” during playback.</p>
+    <div id="avoid-list"></div>
+  </dialog>
+
+  <dialog id="dlg-history">
+    <div class="dlg-head">
+      <h2>Seeding history</h2>
+      <form method="dialog"><button class="btn btn-ghost btn-sm">✕</button></form>
+    </div>
+    <div class="dlg-actions">
+      <button id="btn-export" class="btn btn-ghost btn-sm">Export JSON</button>
+      <button id="btn-clear-ledger" class="btn btn-danger btn-sm">Clear all</button>
+    </div>
+    <div id="history-list"></div>
+  </dialog>
+
+  <dialog id="dlg-preflight">
+    <div class="dlg-head">
+      <h2>Before your first session</h2>
+    </div>
+    <ul class="checklist">
+      <li>✅ You're <strong>signed in to YouTube</strong> in this browser profile.</li>
+      <li>✅ Your <a href="https://myactivity.google.com/activitycontrols?settings=youtube" target="_blank" rel="noopener">YouTube watch history</a> is <strong>not paused</strong> — otherwise nothing counts.</li>
+      <li>✅ Embedded mode needs third-party cookies allowed (default Chrome is fine). After the first video, this tool asks you to verify it landed in your history.</li>
+    </ul>
+    <div class="dlg-actions">
+      <button id="btn-preflight-start" class="btn btn-accent">Got it — start the session</button>
+    </div>
+  </dialog>
+
+  <div id="toast-root"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

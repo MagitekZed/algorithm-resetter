@@ -137,6 +137,7 @@
 
       <div class="mode-row">
         <span class="muted tiny">Player mode:</span>
+        <label class="tiny" title="Requires the Tampermonkey driver userscript — install it from ⚙ Settings."><input type="radio" name="playerMode" value="driver" disabled> Driver ★</label>
         <label class="tiny" title="One popup plays the whole queue as a youtube.com playlist — always counts, videos run full length. Mute once with M."><input type="radio" name="playerMode" value="popup" checked> Popup playlist</label>
         <label class="tiny" title="Muted mini-player on this page, advances at your watch %. Only counts if your browser lets the embed see your YouTube login — the wizard checks."><input type="radio" name="playerMode" value="embed"> Embedded</label>
       </div>
@@ -181,6 +182,22 @@
     </details>
     <p id="settings-quota" class="muted tiny"></p>
 
+    <h3>Driver userscript (recommended)</h3>
+    <p class="muted tiny">
+      Best of all modes: plays the queue on <em>real</em> youtube.com pages (always counts toward your
+      history) with full control — auto-mute, advance at your watch %, pause/skip — and live progress
+      reported back here.
+    </p>
+    <p id="driver-status" class="tiny"></p>
+    <div class="dlg-actions">
+      <a class="btn btn-accent btn-sm" href="driver/algorithm-resetter.user.js">Install driver userscript</a>
+    </div>
+    <p class="muted tiny">
+      Needs the <a href="https://www.tampermonkey.net/" target="_blank" rel="noopener">Tampermonkey</a>
+      extension. Clicking Install opens Tampermonkey's install screen; accept it, then reload this page.
+      Updates ship automatically with the site.
+    </p>
+
     <h3>Banned channels</h3>
     <p class="muted tiny">Never included in queues. Add them with “Ban channel” during playback.</p>
     <div id="avoid-list"></div>
@@ -205,6 +222,7 @@
     <ul class="checklist">
       <li>✅ You're <strong>signed in to YouTube</strong> in this browser profile.</li>
       <li>✅ Your <a href="https://myactivity.google.com/activitycontrols?settings=youtube" target="_blank" rel="noopener">YouTube watch history</a> is <strong>not paused</strong> — otherwise nothing counts.</li>
+      <li>🚗 <strong>Driver mode:</strong> videos auto-mute and advance at your watch % on real youtube.com pages — nothing to do, and a mini HUD in the YouTube window has controls too.</li>
       <li>🔇 <strong>Popup mode:</strong> the queue plays as one playlist in a popup — click it once and press <strong>M</strong> to mute; YouTube remembers. Videos play full length (strongest signal).</li>
       <li>⚠ <strong>Embedded mode</strong> only counts if your browser lets the embed see your YouTube login — after the first video, the tool asks you to verify.</li>
     </ul>

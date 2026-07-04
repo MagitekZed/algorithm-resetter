@@ -12,6 +12,10 @@ A single-page web tool that seeds your YouTube watch history with a curated-but-
 
 For it to count you must be signed in to YouTube in this browser with watch history enabled. There's also an embedded mini-player mode (advances at ~half of each video instead of full plays), but it only counts if your browser lets the embed see your YouTube login — a first-run check verifies, and on default Chrome it typically doesn't count, which is why popup playlist is the default.
 
+### Driver mode (recommended): full control + guaranteed counting
+
+Install [Tampermonkey](https://www.tampermonkey.net/), then click **Install driver userscript** in the tool's ⚙ Settings (it installs from [driver/algorithm-resetter.user.js](driver/algorithm-resetter.user.js) and auto-updates with the site). Driver mode plays the queue on **real youtube.com pages** — always attributed to your account — while restoring everything the embed promised: auto-mute, advance at your watch %, pause/skip/ban from the app, live progress reported back, plus a mini HUD with controls right in the YouTube window.
+
 ## API key setup (~2 minutes, free)
 
 The tool uses the YouTube Data API with **your own free key**, stored only in your browser:

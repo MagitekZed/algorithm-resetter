@@ -139,7 +139,16 @@ For maximum attribution certainty: ONE popup opened (user gesture at Start) on `
 
 Why not per-video navigation: youtube.com's cross-origin-opener-policy severs the popup handle on load (observed live 2026-07-04) — the named window can't be re-navigated, monitored, or closed afterward. Consequences the UI embraces: the main page tracks progress by wall clock only (estimates), Skip re-syncs the tracker rather than controlling playback, Ban applies from the next shake, and Stop stops tracking while the user closes the popup themselves.
 
-Field result 2026-07-04: embedded views did NOT land in watch history on default Chrome, while popup playback did — hence popup playlist is the default mode and embed is the secondary option gated by the verification wizard.
+Field result 2026-07-04: embedded views did NOT land in watch history on default Chrome — even with third-party cookies allowed (YouTube isolates embed sessions server-side) — while popup playback did. Popup playlist is the no-install default; embed remains behind the verification wizard.
+
+### 7c-bis. Driver mode (Tampermonkey userscript — recommended)
+
+The userscript at `driver/algorithm-resetter.user.js` (installed via Tampermonkey, auto-updates from the Pages URL) runs with two personalities:
+
+- **Bridge** (on this app's origin): announces itself via `documentElement.dataset.arDriver` + an `ar-driver-ready` event; relays app commands (JSON in a `#ar-bridge-out` node + `ar-app-cmd` events) into Tampermonkey's cross-site GM value storage; relays driver state (`ar_state` value changes) back as `ar-driver-state` events.
+- **Driver** (on youtube.com/watch): reads the queue from GM storage, mutes the real `<video>`, counts content time (ad time excluded via `#movie_player.ad-showing`), advances at the dwell target by navigating to the next watch URL (2s before natural end to beat YouTube's own autoplay), renders a mini HUD (progress, pause/skip/stop), and executes app commands: pause/resume/skip/stop/setQueue (the last powers mid-session channel bans).
+
+This is first-party playback (always counts) WITH full control and real telemetry — the app's DriverEngine consumes actual progress instead of wall-clock estimates. A 45s silence watchdog pauses the app session if the YouTube window closes; Resume reopens it. GM value keys: `ar_queue`, `ar_state`, `ar_cmd`.
 
 ### 7c. Attribution verification (first-run wizard)
 

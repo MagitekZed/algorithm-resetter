@@ -15,6 +15,7 @@ import {
 import {
   EmbedEngine,
   PlaylistEngine,
+  DriverEngine,
   PopupBlockedError,
   playlistPlaySec,
   PLAYLIST_MAX,
@@ -375,7 +376,7 @@ function renderQueue() {
 
   const fullSec = queueState.items.reduce((s, it) => s + playlistPlaySec(it), 0);
   $('queue-estimate').textContent =
-    `${queueState.items.length} videos · ~${formatDuration(estimateSeconds(queueState.items))} embedded` +
+    `${queueState.items.length} videos · ~${formatDuration(estimateSeconds(queueState.items))} driver/embedded` +
     ` · ~${formatDuration(fullSec)} as popup playlist (full plays)`;
 }
 
@@ -516,6 +517,12 @@ async function beginSession(items, startIndex = 0, existingSessionId = null) {
   $('player-controls').hidden = false;
   $('now-playing').hidden = false;
   $('btn-pause').textContent = 'Pause';
+  if (session.mode === 'driver' && !DriverEngine.detected()) {
+    session.mode = 'popup';
+    const radio = document.querySelector('input[name="playerMode"][value="popup"]');
+    if (radio) radio.checked = true;
+    toast('Driver userscript not detected — using popup playlist mode instead.', 'warn', 8000);
+  }
   if (session.mode === 'popup' && session.items.length - session.index > PLAYLIST_MAX) {
     session.items = session.items.slice(0, session.index + PLAYLIST_MAX);
     toast(`Popup playlists cap at ${PLAYLIST_MAX} videos (YouTube limit) — queue trimmed.`, 'warn', 8000);
@@ -523,7 +530,7 @@ async function beginSession(items, startIndex = 0, existingSessionId = null) {
   setupEngine(session.mode);
   updateSignalBadge();
   try {
-    ensurePlaylistOpen(); // needs the Start/Resume click's user gesture
+    ensurePlaybackWindow(); // needs the Start/Resume click's user gesture
   } catch (e) {
     needsReplay = true;
     pauseSession();
@@ -533,11 +540,18 @@ async function beginSession(items, startIndex = 0, existingSessionId = null) {
   await playCurrent();
 }
 
-// In popup mode the whole remaining queue is handed to youtube.com as one
-// anonymous playlist; must be called from within a user gesture.
-function ensurePlaylistOpen() {
-  if (session && session.mode === 'popup' && engine instanceof PlaylistEngine && !engine.opened) {
+// Popup/driver modes hand playback to a youtube.com window, which can only be
+// opened from within a user gesture.
+function ensurePlaybackWindow() {
+  if (!session) return;
+  if (session.mode === 'popup' && engine instanceof PlaylistEngine && !engine.opened) {
     engine.openPlaylist(session.items.slice(session.index));
+  } else if (session.mode === 'driver' && engine instanceof DriverEngine) {
+    if (!engine.started) {
+      engine.start(session.items.slice(session.index));
+    } else if (engine.silentFired) {
+      engine.reopen(session.items[session.index]);
+    }
   }
 }
 
@@ -553,21 +567,34 @@ function setupEngine(mode) {
     onProgress: guard(onEngineProgress),
     onDone: guard(onEngineDone),
     onFault: guard(onEngineFault),
+    onDriverStopped: guard(onDriverStopped),
+    onOffQueue: guard(onOffQueue),
+    onDriverSilent: guard(onDriverSilent),
+  };
+  const showPlaceholder = (text) => {
+    $('player-box').hidden = true;
+    $('player-placeholder').hidden = false;
+    $('player-placeholder').innerHTML = '';
+    const p = document.createElement('p');
+    p.textContent = text;
+    $('player-placeholder').appendChild(p);
   };
   if (mode === 'embed') {
     eng = new EmbedEngine('yt-player', callbacks);
     $('player-box').hidden = false;
     $('player-placeholder').hidden = true;
+  } else if (mode === 'driver') {
+    eng = new DriverEngine(callbacks);
+    showPlaceholder(
+      'The driver userscript plays the queue on real youtube.com pages — muted, advancing at your watch %. ' +
+        'Real progress reports back here; a mini HUD in the YouTube window has pause/skip/stop too.'
+    );
   } else {
     eng = new PlaylistEngine(callbacks);
-    $('player-box').hidden = true;
-    $('player-placeholder').hidden = false;
-    $('player-placeholder').innerHTML = '';
-    const p = document.createElement('p');
-    p.textContent =
+    showPlaceholder(
       'The whole queue plays as a playlist in the popup — videos run full length there. ' +
-      'Click the popup once and press M to mute it (YouTube remembers). This page tracks estimated progress.';
-    $('player-placeholder').appendChild(p);
+        'Click the popup once and press M to mute it (YouTube remembers). This page tracks estimated progress.'
+    );
   }
   engine = eng;
 }
@@ -614,10 +641,31 @@ function onEngineProgress(watchedSec, targetSec) {
   updateSessionProgress(watchedSec);
 }
 
-// Per-item play length depends on mode: embed advances at the watch target,
-// popup playlists run each video full length.
+// Per-item play length depends on mode: embed/driver advance at the watch
+// target (driver adds a little ad overhead), popup playlists run full length.
 function itemPlaySec(item) {
-  return session && session.mode === 'popup' ? playlistPlaySec(item) : item.targetSec;
+  if (!session) return item.targetSec;
+  if (session.mode === 'popup') return playlistPlaySec(item);
+  if (session.mode === 'driver') return item.targetSec + 10;
+  return item.targetSec;
+}
+
+function onDriverStopped() {
+  toast('Session stopped from the YouTube window.', 'warn');
+  finishSession(true);
+}
+
+let lastOffQueueToast = 0;
+function onOffQueue() {
+  if (Date.now() - lastOffQueueToast < 30000) return;
+  lastOffQueueToast = Date.now();
+  toast('The YouTube window wandered off the queue — use its HUD to jump back.', 'warn', 8000);
+}
+
+function onDriverSilent() {
+  needsReplay = true;
+  pauseSession();
+  toast('The driver stopped reporting (window closed?) — press Resume to reopen it.', 'warn', 10000);
 }
 
 function updateSessionProgress(currentWatched) {
@@ -738,11 +786,16 @@ function resumeSession() {
     // it; the Resume click provides a fresh user gesture for window.open.
     needsReplay = false;
     try {
-      ensurePlaylistOpen();
+      ensurePlaybackWindow();
     } catch (e) {
       needsReplay = true;
       pauseSession();
       toast('Popup still blocked — allow popups for this site, then press Resume.', 'error', 10000);
+      return;
+    }
+    if (session.mode === 'driver') {
+      // The driver resumes itself in the reopened window; just unpause the UI.
+      engine && engine.resume();
       return;
     }
     playCurrent();
@@ -754,6 +807,12 @@ function resumeSession() {
 function skipCurrent() {
   if (!session) return;
   const item = session.items[session.index];
+  if (session.mode === 'driver') {
+    // The driver executes the skip on the real page; its state report then
+    // advances the app — no local bookkeeping here or we'd double-advance.
+    engine && engine.sendSkip();
+    return;
+  }
   // interrupt() keeps the embed player / popup window alive for the next video.
   engine && engine.interrupt();
   // The popup playlist is fixed once opened — inserting bench replacements
@@ -773,6 +832,11 @@ function openForReal() {
     toast('Opened in a new tab — the playlist keeps rolling.');
     return;
   }
+  if (session.mode === 'driver') {
+    item.openedForReal = true;
+    engine && engine.sendSkip(); // you're watching it properly — move the queue on
+    return;
+  }
   engine && engine.interrupt();
   recordSeeded(item, 'opened-for-real', true);
   advance('opened-for-real');
@@ -789,6 +853,17 @@ function banCurrentChannel() {
   if (session.mode === 'popup') {
     // Can't touch the already-opened playlist; the ban applies from next shake.
     toast(`Banned “${item.channelTitle}” — takes effect from your next shake.`);
+    return;
+  }
+  if (session.mode === 'driver') {
+    // Rewrite the driver's upcoming queue without the banned channel, then skip.
+    session.items = session.items.filter(
+      (it, i) => i <= session.index || it.channelId !== item.channelId
+    );
+    persistSession();
+    engine && engine.setQueue(session.items.slice(session.index + 1));
+    engine && engine.sendSkip();
+    toast(`Banned “${item.channelTitle}” — removed from the rest of the session.`);
     return;
   }
   toast(`Banned “${item.channelTitle}” — it won't appear again.`);
@@ -936,10 +1011,10 @@ function showWizard(firstItem) {
 function updateSignalBadge() {
   const badge = $('signal-badge');
   const mode = session ? session.mode : currentMode();
-  if (mode === 'popup') {
-    badge.textContent = '✓ first-party';
+  if (mode === 'popup' || mode === 'driver') {
+    badge.textContent = mode === 'driver' ? '✓ first-party (driver)' : '✓ first-party';
     badge.className = 'badge badge-ok';
-    badge.title = 'Popup mode plays real youtube.com pages — views always land on your signed-in account.';
+    badge.title = 'Plays real youtube.com pages — views always land on your signed-in account.';
   } else if (embedVerifiedFresh()) {
     badge.textContent = '✓ verified';
     badge.className = 'badge badge-ok';
@@ -958,6 +1033,12 @@ function handleModeChange() {
   if (session) {
     // Swap engines mid-session and replay the current video in the new mode.
     session.mode = settings.playerMode;
+    if (session.mode === 'driver' && !DriverEngine.detected()) {
+      toast('Driver userscript not detected on this page — install it first.', 'warn', 8000);
+      session.mode = 'popup';
+      const radio = document.querySelector('input[name="playerMode"][value="popup"]');
+      if (radio) radio.checked = true;
+    }
     if (session.mode === 'popup' && session.items.length - session.index > PLAYLIST_MAX) {
       session.items = session.items.slice(0, session.index + PLAYLIST_MAX);
       toast(`Popup playlists cap at ${PLAYLIST_MAX} videos (YouTube limit) — queue trimmed.`, 'warn', 8000);
@@ -965,7 +1046,7 @@ function handleModeChange() {
     setupEngine(session.mode);
     persistSession();
     try {
-      ensurePlaylistOpen(); // the radio click supplies the user gesture
+      ensurePlaybackWindow(); // the radio click supplies the user gesture
     } catch (e) {
       needsReplay = true;
       pauseSession();
@@ -984,13 +1065,39 @@ function updateIdlePlaceholder() {
   const ph = $('player-placeholder');
   ph.textContent = '';
   const p = document.createElement('p');
+  const mode = currentMode();
   p.textContent =
-    currentMode() === 'popup'
-      ? 'Pick topics, shake, and start a session. The queue plays as a playlist in a popup window — mute it once (press M); this page tracks progress.'
-      : 'Pick topics, shake, and start a session. Videos play here — muted, auto-advancing.';
+    mode === 'driver'
+      ? 'Pick topics, shake, and start a session. The driver userscript plays the queue on real youtube.com pages — muted, advancing at your watch % — with live progress here.'
+      : mode === 'popup'
+        ? 'Pick topics, shake, and start a session. The queue plays as a playlist in a popup window — mute it once (press M); this page tracks progress.'
+        : 'Pick topics, shake, and start a session. Videos play here — muted, auto-advancing.';
   ph.appendChild(p);
   ph.hidden = false;
   $('player-box').hidden = true;
+}
+
+// Enable the driver radio only when the userscript's bridge announced itself.
+function updateDriverAvailability() {
+  const radio = document.querySelector('input[name="playerMode"][value="driver"]');
+  const status = $('driver-status');
+  const detected = DriverEngine.detected();
+  if (radio) {
+    radio.disabled = !detected;
+    const label = radio.closest('label');
+    if (label) {
+      label.style.opacity = detected ? '' : '0.5';
+      label.title = detected
+        ? 'Driver userscript v' + DriverEngine.version() + ' active — full control on real youtube.com pages.'
+        : 'Requires the Tampermonkey driver userscript — install it from ⚙ Settings.';
+    }
+  }
+  if (status) {
+    status.textContent = detected
+      ? `✓ Driver v${DriverEngine.version()} detected — full-control playback on real youtube.com pages is available.`
+      : '✗ Not detected. Install Tampermonkey, then click Install below (reload this page afterwards).';
+    status.style.color = detected ? 'var(--accent-2)' : 'var(--warn)';
+  }
 }
 
 // ---------- presets ----------
@@ -1061,6 +1168,7 @@ function openSettings() {
   $('key-status').textContent = '';
   renderAvoidList();
   updateSettingsQuota();
+  updateDriverAvailability();
   $('dlg-settings').showModal();
 }
 
@@ -1260,6 +1368,18 @@ function init() {
     $('dlg-preflight').close();
     beginSession(queueState.items.slice());
   });
+
+  // Driver userscript detection: the bridge may announce before or after us.
+  document.addEventListener('ar-driver-ready', () => {
+    updateDriverAvailability();
+    updateIdlePlaceholder();
+  });
+  updateDriverAvailability();
+  let driverChecks = 0;
+  const driverPoll = setInterval(() => {
+    updateDriverAvailability();
+    if (DriverEngine.detected() || ++driverChecks > 15) clearInterval(driverPoll);
+  }, 2000);
 
   checkResume();
   updateQuotaEstimate();

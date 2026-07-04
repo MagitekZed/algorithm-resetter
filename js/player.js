@@ -277,6 +277,178 @@ export class EmbedEngine {
 
 export class PopupBlockedError extends Error {}
 
+// ------------------------------------------------------------------ driver --
+// DriverEngine pairs with the Tampermonkey userscript (driver/*.user.js). The
+// script runs on BOTH this app's origin (as a bridge) and youtube.com (as the
+// driver), sharing state through Tampermonkey's cross-site value storage:
+//   app -> bridge:  JSON in #ar-bridge-out + 'ar-app-cmd' DOM event
+//   bridge -> app:  'ar-driver-state' DOM events (JSON string detail)
+// Playback happens on REAL watch pages (first-party, always counts) with real
+// control: mute, dwell-target advance, pause, skip — and real progress
+// telemetry instead of wall-clock guessing.
+
+function bridgeSend(msg) {
+  let node = document.getElementById('ar-bridge-out');
+  if (!node) {
+    node = document.createElement('script');
+    node.type = 'application/json';
+    node.id = 'ar-bridge-out';
+    document.body.appendChild(node);
+  }
+  node.textContent = JSON.stringify(msg);
+  document.dispatchEvent(new CustomEvent('ar-app-cmd'));
+}
+
+function driverItems(items) {
+  return items.map((i) => ({ id: i.videoId, t: i.targetSec, ti: (i.title || '').slice(0, 60) }));
+}
+
+const DRIVER_SILENT_MS = 45000;
+
+export class DriverEngine {
+  static detected() {
+    return !!document.documentElement.dataset.arDriver;
+  }
+
+  static version() {
+    return document.documentElement.dataset.arDriver || '';
+  }
+
+  constructor(callbacks) {
+    this.cb = callbacks;
+    this.win = null;
+    this.started = false;
+    this.item = null;
+    this.relIndex = 0; // index within the slice handed to the driver
+    this.lastMsgAt = 0;
+    this.watchdog = null;
+    this.silentFired = false;
+    this._onState = (e) => this._handleState(e);
+  }
+
+  // items = remaining session items; must run within a user gesture.
+  start(items) {
+    bridgeSend({ t: 'start', items: driverItems(items) });
+    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(items[0].videoId)}`;
+    const win = window.open(url, 'ar_popup', 'width=760,height=520');
+    if (!win) throw new PopupBlockedError('Popup blocked');
+    this.win = win;
+    this.started = true;
+    this.lastMsgAt = Date.now();
+    document.addEventListener('ar-driver-state', this._onState);
+    this._startWatchdog();
+  }
+
+  // Reopen the watch window after it was closed (user gesture required).
+  reopen(item) {
+    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(item.videoId)}`;
+    const win = window.open(url, 'ar_popup', 'width=760,height=520');
+    if (!win) throw new PopupBlockedError('Popup blocked');
+    this.win = win;
+    this.lastMsgAt = Date.now();
+    this.silentFired = false;
+  }
+
+  async play(item) {
+    if (!this.started) throw new PopupBlockedError('Driver window not open');
+    if (this.item !== null) this.relIndex += 1;
+    this.item = item;
+    this.lastMsgAt = Date.now(); // fresh grace period for each item
+    this.silentFired = false;
+  }
+
+  _handleState(e) {
+    let st;
+    try {
+      st = JSON.parse(e.detail);
+    } catch {
+      return;
+    }
+    if (!st || typeof st.i !== 'number') return;
+    this.lastMsgAt = Date.now();
+    this.silentFired = false;
+
+    if (st.status === 'stopped') {
+      this.cb.onDriverStopped && this.cb.onDriverStopped();
+      return;
+    }
+    if (st.status === 'offqueue') {
+      this.cb.onOffQueue && this.cb.onOffQueue();
+      return;
+    }
+
+    // The driver advanced past items we still consider current: complete them.
+    // Each onDone makes the app advance, which synchronously calls play(next)
+    // and bumps relIndex — loop until aligned.
+    let guard = 0;
+    while (this.item && st.i > this.relIndex && guard++ < 60) {
+      const cur = this.item;
+      this.cb.onDone(cur, 'target');
+      if (this.item === cur) break; // session ended / app didn't advance
+    }
+    if (st.status === 'done' && this.item) {
+      const cur = this.item;
+      this.item = null;
+      this.cb.onDone(cur, 'target');
+      return;
+    }
+    if (this.item && st.i === this.relIndex && (st.status === 'playing' || st.status === 'paused')) {
+      this.cb.onProgress(st.ct || 0, st.tgt || this.item.targetSec);
+    }
+  }
+
+  _startWatchdog() {
+    this._stopWatchdog();
+    this.watchdog = setInterval(() => {
+      if (!this.started || this.silentFired) return;
+      if (Date.now() - this.lastMsgAt > DRIVER_SILENT_MS) {
+        this.silentFired = true;
+        this.cb.onDriverSilent && this.cb.onDriverSilent();
+      }
+    }, 5000);
+  }
+
+  _stopWatchdog() {
+    if (this.watchdog) {
+      clearInterval(this.watchdog);
+      this.watchdog = null;
+    }
+  }
+
+  pause() {
+    bridgeSend({ t: 'pause' });
+  }
+
+  resume() {
+    bridgeSend({ t: 'resume' });
+  }
+
+  sendSkip() {
+    bridgeSend({ t: 'skip' });
+  }
+
+  setQueue(items) {
+    bridgeSend({ t: 'setQueue', items: driverItems(items) });
+  }
+
+  interrupt() {
+    /* the driver owns playback; nothing to interrupt locally */
+  }
+
+  stopAll() {
+    if (this.started) bridgeSend({ t: 'stop' });
+    this.started = false;
+    this.item = null;
+    this._stopWatchdog();
+    document.removeEventListener('ar-driver-state', this._onState);
+    this.win = null;
+  }
+
+  destroy() {
+    this.stopAll();
+  }
+}
+
 // youtube.com's cross-origin-opener-policy SEVERS the popup handle as soon as
 // the page loads: we cannot navigate, monitor, mute, or close the window after
 // opening it. So popup mode opens ONE window on an anonymous playlist

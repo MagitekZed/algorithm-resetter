@@ -271,7 +271,7 @@ input[type="number"] { width: 62px; }
 .bar .fill-session { background: var(--accent-2); }
 
 #player-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
-.mode-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.mode-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
 .mode-row label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
 .mode-row input { accent-color: var(--accent); }
 

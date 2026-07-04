@@ -12,7 +12,13 @@ import {
   shuffle,
   computeTarget,
 } from './queue.js';
-import { EmbedEngine, PopupEngine, PopupBlockedError } from './player.js';
+import {
+  EmbedEngine,
+  PlaylistEngine,
+  PopupBlockedError,
+  playlistPlaySec,
+  PLAYLIST_MAX,
+} from './player.js';
 
 const MAX_TOPICS = 5;
 const $ = (id) => document.getElementById(id);
@@ -367,9 +373,10 @@ function renderQueue() {
     list.appendChild(renderQueueItem(item, idx));
   });
 
-  $('queue-estimate').textContent = `${queueState.items.length} videos · ~${formatDuration(
-    estimateSeconds(queueState.items)
-  )} of background playtime`;
+  const fullSec = queueState.items.reduce((s, it) => s + playlistPlaySec(it), 0);
+  $('queue-estimate').textContent =
+    `${queueState.items.length} videos · ~${formatDuration(estimateSeconds(queueState.items))} embedded` +
+    ` · ~${formatDuration(fullSec)} as popup playlist (full plays)`;
 }
 
 function renderQueueItem(item, idx) {
@@ -509,32 +516,60 @@ async function beginSession(items, startIndex = 0, existingSessionId = null) {
   $('player-controls').hidden = false;
   $('now-playing').hidden = false;
   $('btn-pause').textContent = 'Pause';
+  if (session.mode === 'popup' && session.items.length - session.index > PLAYLIST_MAX) {
+    session.items = session.items.slice(0, session.index + PLAYLIST_MAX);
+    toast(`Popup playlists cap at ${PLAYLIST_MAX} videos (YouTube limit) — queue trimmed.`, 'warn', 8000);
+  }
   setupEngine(session.mode);
   updateSignalBadge();
+  try {
+    ensurePlaylistOpen(); // needs the Start/Resume click's user gesture
+  } catch (e) {
+    needsReplay = true;
+    pauseSession();
+    toast('Popup blocked — allow popups for this site, then press Resume.', 'error', 10000);
+    return;
+  }
   await playCurrent();
+}
+
+// In popup mode the whole remaining queue is handed to youtube.com as one
+// anonymous playlist; must be called from within a user gesture.
+function ensurePlaylistOpen() {
+  if (session && session.mode === 'popup' && engine instanceof PlaylistEngine && !engine.opened) {
+    engine.openPlaylist(session.items.slice(session.index));
+  }
 }
 
 function setupEngine(mode) {
   if (engine) engine.destroy();
+  // Identity-guard the callbacks: a superseded engine (e.g. an embed play()
+  // that was mid-await during a mode switch) must not drive the session.
+  let eng;
+  const guard = (fn) => (...args) => {
+    if (eng === engine && session) fn(...args);
+  };
   const callbacks = {
-    onProgress: onEngineProgress,
-    onDone: onEngineDone,
-    onFault: onEngineFault,
-    onPopupClosed: onPopupClosed,
+    onProgress: guard(onEngineProgress),
+    onDone: guard(onEngineDone),
+    onFault: guard(onEngineFault),
   };
   if (mode === 'embed') {
-    engine = new EmbedEngine('yt-player', callbacks);
+    eng = new EmbedEngine('yt-player', callbacks);
     $('player-box').hidden = false;
     $('player-placeholder').hidden = true;
   } else {
-    engine = new PopupEngine(callbacks);
+    eng = new PlaylistEngine(callbacks);
     $('player-box').hidden = true;
     $('player-placeholder').hidden = false;
     $('player-placeholder').innerHTML = '';
     const p = document.createElement('p');
-    p.textContent = 'Playing in a popup window — keep it open. Mute it once; YouTube remembers your volume.';
+    p.textContent =
+      'The whole queue plays as a playlist in the popup — videos run full length there. ' +
+      'Click the popup once and press M to mute it (YouTube remembers). This page tracks estimated progress.';
     $('player-placeholder').appendChild(p);
   }
+  engine = eng;
 }
 
 async function playCurrent() {
@@ -555,6 +590,7 @@ async function playCurrent() {
   persistSession();
 
   try {
+    needsReplay = false; // a successful start clears any stale replay flag
     await engine.play(item);
   } catch (e) {
     // Don't cascade into fault-skipping the whole queue (e.g. the player
@@ -578,13 +614,19 @@ function onEngineProgress(watchedSec, targetSec) {
   updateSessionProgress(watchedSec);
 }
 
+// Per-item play length depends on mode: embed advances at the watch target,
+// popup playlists run each video full length.
+function itemPlaySec(item) {
+  return session && session.mode === 'popup' ? playlistPlaySec(item) : item.targetSec;
+}
+
 function updateSessionProgress(currentWatched) {
   if (!session) return;
   const done = session.index;
   const total = session.items.length;
   $('session-progress-fill').style.width = (done / total) * 100 + '%';
   let remaining = 0;
-  for (let i = session.index; i < total; i++) remaining += session.items[i].targetSec + 6;
+  for (let i = session.index; i < total; i++) remaining += itemPlaySec(session.items[i]) + 6;
   remaining -= currentWatched || 0;
   $('session-progress-label').textContent = `session ${done}/${total} · ~${formatDuration(remaining)} left`;
 }
@@ -619,12 +661,6 @@ function refillCurrentTopic(item) {
   }
 }
 
-function onPopupClosed() {
-  needsReplay = true;
-  pauseSession();
-  toast('The popup was closed — press Resume to reopen and continue.', 'warn', 10000);
-}
-
 function recordSeeded(item, reason, openedForReal = false) {
   storage.addToLedger([
     {
@@ -636,9 +672,9 @@ function recordSeeded(item, reason, openedForReal = false) {
       topicLabel: item.topicLabel,
       sessionId: session ? session.sessionId : 'unknown',
       ts: Date.now(),
-      watchedTargetSec: item.targetSec,
+      watchedTargetSec: session ? itemPlaySec(item) : item.targetSec,
       reason,
-      openedForReal,
+      openedForReal: openedForReal || !!item.openedForReal,
     },
   ]);
 }
@@ -701,15 +737,18 @@ function resumeSession() {
     // The current item never started (blocked popup, script failure) — replay
     // it; the Resume click provides a fresh user gesture for window.open.
     needsReplay = false;
+    try {
+      ensurePlaylistOpen();
+    } catch (e) {
+      needsReplay = true;
+      pauseSession();
+      toast('Popup still blocked — allow popups for this site, then press Resume.', 'error', 10000);
+      return;
+    }
     playCurrent();
     return;
   }
-  // If the popup was closed, replay the current item (reopens the window).
-  if (session.mode === 'popup' && (!engine.win || engine.win.closed)) {
-    playCurrent();
-  } else {
-    engine && engine.resume();
-  }
+  engine && engine.resume();
 }
 
 function skipCurrent() {
@@ -717,7 +756,9 @@ function skipCurrent() {
   const item = session.items[session.index];
   // interrupt() keeps the embed player / popup window alive for the next video.
   engine && engine.interrupt();
-  refillCurrentTopic(item);
+  // The popup playlist is fixed once opened — inserting bench replacements
+  // would desync the tracker from what actually plays.
+  if (session.mode !== 'popup') refillCurrentTopic(item);
   recordSeeded(item, 'skipped');
   advance('skipped');
 }
@@ -726,6 +767,12 @@ function openForReal() {
   if (!session) return;
   const item = session.items[session.index];
   window.open(`https://www.youtube.com/watch?v=${encodeURIComponent(item.videoId)}`, '_blank', 'noopener');
+  if (session.mode === 'popup') {
+    // The playlist keeps playing it — just flag the interest, don't advance.
+    item.openedForReal = true;
+    toast('Opened in a new tab — the playlist keeps rolling.');
+    return;
+  }
   engine && engine.interrupt();
   recordSeeded(item, 'opened-for-real', true);
   advance('opened-for-real');
@@ -738,6 +785,11 @@ function banCurrentChannel() {
   if (!avoid.channels.some((c) => c.id === item.channelId)) {
     avoid.channels.push({ id: item.channelId, name: item.channelTitle });
     storage.saveAvoid(avoid);
+  }
+  if (session.mode === 'popup') {
+    // Can't touch the already-opened playlist; the ban applies from next shake.
+    toast(`Banned “${item.channelTitle}” — takes effect from your next shake.`);
+    return;
   }
   toast(`Banned “${item.channelTitle}” — it won't appear again.`);
   // Drop any upcoming videos from that channel, and purge it from the bench so
@@ -755,8 +807,12 @@ function banCurrentChannel() {
 
 function stopSession() {
   if (!session) return;
+  const wasPopup = session.mode === 'popup';
   engine && engine.stopAll();
   finishSession(true);
+  if (wasPopup) {
+    toast('Tracking stopped — close the popup window yourself to stop playback.', 'warn', 8000);
+  }
 }
 
 function finishSession(aborted) {
@@ -769,9 +825,11 @@ function finishSession(aborted) {
   const done = session;
   session = null;
   paused = false;
+  needsReplay = false;
   $('progress-block').hidden = true;
   $('player-controls').hidden = true;
   $('now-playing').hidden = true;
+  updateIdlePlaceholder();
 
   if (done) {
     const card = $('summary-card');
@@ -780,7 +838,12 @@ function finishSession(aborted) {
     h.textContent = aborted ? 'Session stopped' : 'Session complete 🎉';
     const p = document.createElement('p');
     const topics = [...new Set(items.slice(0, seeded).map((i) => i.topicLabel))];
-    const mins = Math.round(items.slice(0, seeded).reduce((s, i) => s + i.targetSec, 0) / 60);
+    // Popup playlists play full length; embed plays to the watch target.
+    const mins = Math.round(
+      items
+        .slice(0, seeded)
+        .reduce((s, i) => s + (done.mode === 'popup' ? playlistPlaySec(i) : i.targetSec), 0) / 60
+    );
     p.textContent = seeded
       ? `Seeded ${seeded} video${seeded === 1 ? '' : 's'} (~${mins} min of watch time) into: ${topics.join(', ')}.`
       : 'Nothing was seeded.';
@@ -895,10 +958,39 @@ function handleModeChange() {
   if (session) {
     // Swap engines mid-session and replay the current video in the new mode.
     session.mode = settings.playerMode;
+    if (session.mode === 'popup' && session.items.length - session.index > PLAYLIST_MAX) {
+      session.items = session.items.slice(0, session.index + PLAYLIST_MAX);
+      toast(`Popup playlists cap at ${PLAYLIST_MAX} videos (YouTube limit) — queue trimmed.`, 'warn', 8000);
+    }
     setupEngine(session.mode);
     persistSession();
+    try {
+      ensurePlaylistOpen(); // the radio click supplies the user gesture
+    } catch (e) {
+      needsReplay = true;
+      pauseSession();
+      toast('Popup blocked — allow popups for this site, then press Resume.', 'error', 10000);
+      return;
+    }
     playCurrent();
+  } else {
+    updateIdlePlaceholder();
   }
+}
+
+// Pre-session player-panel copy must match the selected mode.
+function updateIdlePlaceholder() {
+  if (session) return;
+  const ph = $('player-placeholder');
+  ph.textContent = '';
+  const p = document.createElement('p');
+  p.textContent =
+    currentMode() === 'popup'
+      ? 'Pick topics, shake, and start a session. The queue plays as a playlist in a popup window — mute it once (press M); this page tracks progress.'
+      : 'Pick topics, shake, and start a session. Videos play here — muted, auto-advancing.';
+  ph.appendChild(p);
+  ph.hidden = false;
+  $('player-box').hidden = true;
 }
 
 // ---------- presets ----------
@@ -1171,6 +1263,7 @@ function init() {
 
   checkResume();
   updateQuotaEstimate();
+  updateIdlePlaceholder();
 }
 
 init();

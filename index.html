@@ -100,7 +100,7 @@
 
       <div id="player-shell">
         <div id="player-placeholder">
-          <p>Pick topics, shake, and start a session.<br>Videos play here — muted, auto-advancing.</p>
+          <p>Pick topics, shake, and start a session.</p>
         </div>
         <div id="player-box" hidden><div id="yt-player"></div></div>
       </div>
@@ -128,17 +128,17 @@
       </div>
 
       <div id="player-controls" hidden>
-        <button id="btn-pause" class="btn btn-ghost btn-sm">Pause</button>
-        <button id="btn-skip" class="btn btn-ghost btn-sm">Skip</button>
+        <button id="btn-pause" class="btn btn-ghost btn-sm" title="In popup mode this pauses only the tracker — pause the video in the popup itself">Pause</button>
+        <button id="btn-skip" class="btn btn-ghost btn-sm" title="Embedded: skip this video · Popup: re-sync the tracker if you skipped inside the popup">Skip</button>
         <button id="btn-open-real" class="btn btn-ghost btn-sm" title="Open on youtube.com in a new tab — great signal if it actually interests you">Open for real</button>
-        <button id="btn-ban-channel" class="btn btn-ghost btn-sm" title="Never include this channel again">Ban channel</button>
-        <button id="btn-stop" class="btn btn-danger btn-sm">Stop</button>
+        <button id="btn-ban-channel" class="btn btn-ghost btn-sm" title="Never include this channel again (popup mode: from your next shake)">Ban channel</button>
+        <button id="btn-stop" class="btn btn-danger btn-sm" title="Popup mode: stops tracking — close the popup yourself">Stop</button>
       </div>
 
       <div class="mode-row">
         <span class="muted tiny">Player mode:</span>
-        <label class="tiny"><input type="radio" name="playerMode" value="embed" checked> Embedded</label>
-        <label class="tiny" title="Plays real youtube.com pages in a small popup — always counts toward your history"><input type="radio" name="playerMode" value="popup"> Popup</label>
+        <label class="tiny" title="One popup plays the whole queue as a youtube.com playlist — always counts, videos run full length. Mute once with M."><input type="radio" name="playerMode" value="popup" checked> Popup playlist</label>
+        <label class="tiny" title="Muted mini-player on this page, advances at your watch %. Only counts if your browser lets the embed see your YouTube login — the wizard checks."><input type="radio" name="playerMode" value="embed"> Embedded</label>
       </div>
     </section>
 
@@ -205,7 +205,8 @@
     <ul class="checklist">
       <li>✅ You're <strong>signed in to YouTube</strong> in this browser profile.</li>
       <li>✅ Your <a href="https://myactivity.google.com/activitycontrols?settings=youtube" target="_blank" rel="noopener">YouTube watch history</a> is <strong>not paused</strong> — otherwise nothing counts.</li>
-      <li>✅ Embedded mode needs third-party cookies allowed (default Chrome is fine). After the first video, this tool asks you to verify it landed in your history.</li>
+      <li>🔇 <strong>Popup mode:</strong> the queue plays as one playlist in a popup — click it once and press <strong>M</strong> to mute; YouTube remembers. Videos play full length (strongest signal).</li>
+      <li>⚠ <strong>Embedded mode</strong> only counts if your browser lets the embed see your YouTube login — after the first video, the tool asks you to verify.</li>
     </ul>
     <div class="dlg-actions">
       <button id="btn-preflight-start" class="btn btn-accent">Got it — start the session</button>

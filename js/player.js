@@ -58,10 +58,19 @@ export class EmbedEngine {
     this.stuckTicks = 0;
     this.retried = false;
     this.finished = false;
+    this.destroyed = false;
+    this.playToken = 0;
   }
 
   async play(item) {
+    // play() suspends on awaits (the API script can take seconds on first
+    // load); if the engine is destroyed or superseded meanwhile, the resumed
+    // continuation must not resurrect a zombie player that double-drives the
+    // session.
+    const token = ++this.playToken;
     await loadYouTubeApi();
+    if (this.destroyed || token !== this.playToken) return;
+
     this.item = item;
     this.paused = false;
     this.finished = false;
@@ -96,6 +105,17 @@ export class EmbedEngine {
     } else {
       this.player.mute();
       this.player.loadVideoById(item.videoId);
+    }
+    if (this.destroyed || token !== this.playToken) {
+      if (this.destroyed && this.player) {
+        try {
+          this.player.destroy();
+        } catch {
+          /* ignore */
+        }
+        this.player = null;
+      }
+      return;
     }
     this._startPolling();
   }
@@ -244,6 +264,7 @@ export class EmbedEngine {
   }
 
   destroy() {
+    this.destroyed = true;
     this.stopAll();
     try {
       this.player && this.player.destroy();
@@ -256,48 +277,80 @@ export class EmbedEngine {
 
 export class PopupBlockedError extends Error {}
 
-export class PopupEngine {
+// youtube.com's cross-origin-opener-policy SEVERS the popup handle as soon as
+// the page loads: we cannot navigate, monitor, mute, or close the window after
+// opening it. So popup mode opens ONE window on an anonymous playlist
+// (youtube.com/watch_videos?video_ids=..., max 50 ids) and YouTube advances
+// through the queue natively — videos play FULL length (the strongest watch
+// signal). This engine only tracks estimated progress by wall clock.
+const PLAYLIST_GAP_S = 3; // rough per-video transition overhead
+export const PLAYLIST_MAX = 50;
+
+export function playlistPlaySec(item) {
+  return Math.max(30, (item.durationSec || 0) + PLAYLIST_GAP_S);
+}
+
+export class PlaylistEngine {
   constructor(callbacks) {
     this.cb = callbacks;
     this.win = null;
+    this.opened = false;
     this.item = null;
     this.timer = null;
-    this.elapsed = 0;
+    this.playSec = 0;
+    this.itemStart = 0; // ms timestamp this item nominally started
+    this.scheduleAt = 0; // ms timestamp the next item is expected to start
+    this.pausedAt = 0;
     this.paused = false;
     this.finished = false;
   }
 
-  async play(item) {
-    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(item.videoId)}`;
-    // Reusing the same window name navigates the existing popup (no user
-    // gesture needed); only CREATING the window requires one.
-    const win = window.open(url, 'ar_popup', 'width=520,height=400');
+  // One-time per session/resume — must be called within a user gesture.
+  openPlaylist(items) {
+    const ids = items.slice(0, PLAYLIST_MAX).map((i) => encodeURIComponent(i.videoId));
+    const url =
+      ids.length === 1
+        ? `https://www.youtube.com/watch?v=${ids[0]}`
+        : `https://www.youtube.com/watch_videos?video_ids=${ids.join(',')}`;
+    const win = window.open(url, 'ar_popup', 'width=640,height=420');
     if (!win) throw new PopupBlockedError('Popup blocked');
     this.win = win;
+    this.opened = true;
+    this.scheduleAt = Date.now();
+  }
+
+  async play(item) {
+    if (!this.opened) throw new PopupBlockedError('Playlist window not open');
     this.item = item;
-    this.elapsed = 0;
+    this.playSec = playlistPlaySec(item);
+    // Wall-clock schedule, NOT tick counting: background tabs get their timers
+    // throttled to as little as one wake per minute, and this page is by
+    // definition backgrounded while the popup plays. Elapsed time is computed
+    // from timestamps, so late wake-ups cascade overdue items through onDone
+    // until the tracker catches back up to real time.
+    this.itemStart = this.scheduleAt || Date.now();
+    this.scheduleAt = this.itemStart + this.playSec * 1000;
     this.paused = false;
     this.finished = false;
     this._startTimer();
+    setTimeout(() => this._tick(), 0); // fire immediately for overdue items
   }
 
   _startTimer() {
     this._stopTimer();
-    this.timer = setInterval(() => {
-      if (this.paused || this.finished || !this.item) return;
-      if (this.win && this.win.closed) {
-        this._stopTimer();
-        this.cb.onPopupClosed && this.cb.onPopupClosed(this.item);
-        return;
-      }
-      this.elapsed++;
-      this.cb.onProgress(this.elapsed, this.item.targetSec);
-      if (this.elapsed >= this.item.targetSec) {
-        this.finished = true;
-        this._stopTimer();
-        this.cb.onDone(this.item, 'target');
-      }
-    }, 1000);
+    this.timer = setInterval(() => this._tick(), 1000);
+  }
+
+  _tick() {
+    if (this.paused || this.finished || !this.item) return;
+    // NOTE: win.closed is unreliable after COOP severing — don't consult it.
+    const elapsed = (Date.now() - this.itemStart) / 1000;
+    this.cb.onProgress(Math.min(elapsed, this.playSec), this.playSec);
+    if (elapsed >= this.playSec) {
+      this.finished = true;
+      this._stopTimer();
+      this.cb.onDone(this.item, 'target');
+    }
   }
 
   _stopTimer() {
@@ -308,31 +361,40 @@ export class PopupEngine {
   }
 
   pause() {
-    // We can't pause the actual video cross-origin — this pauses the advance
-    // timer; the user can pause playback inside the popup itself.
-    this.paused = true;
+    // Pauses the TRACKER only — pause the actual video inside the popup.
+    if (!this.paused) {
+      this.paused = true;
+      this.pausedAt = Date.now();
+    }
   }
 
   resume() {
-    this.paused = false;
+    if (this.paused) {
+      const delta = Date.now() - this.pausedAt;
+      this.itemStart += delta;
+      this.scheduleAt += delta;
+      this.paused = false;
+    }
   }
 
-  // Stop the advance timer but LEAVE THE WINDOW OPEN so the next play() is a
-  // gesture-free navigation instead of a blocked window creation.
   interrupt() {
     this.finished = true;
     this._stopTimer();
+    // Skip means "the popup moved on NOW" — restart the schedule from real time.
+    this.scheduleAt = Date.now();
   }
 
   stopAll() {
-    this.finished = true;
-    this._stopTimer();
+    this.interrupt();
     try {
-      this.win && !this.win.closed && this.win.close();
+      // Almost certainly a no-op after COOP severing; the user closes the
+      // popup themselves. Harmless to try.
+      this.win && this.win.close();
     } catch {
       /* ignore */
     }
     this.win = null;
+    this.opened = false;
   }
 
   destroy() {

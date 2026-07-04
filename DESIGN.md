@@ -133,9 +133,13 @@ If a bucket leaves too few candidates, relax one bucket outward and note it in t
 - Watchdog: if state says playing but `currentTime` freezes >30s → reload video once, then skip + refill from bench. Embed-refused videos (errors 101/150) → skip + refill.
 - Controls: pause, skip now, stop, and **"open for real"** — opens the current video on youtube.com in a new tab (for genuine interest; that click-through is itself a great signal), and flags it in the ledger.
 
-### 7b. Popup mode (toggle)
+### 7b. Popup playlist mode (default)
 
-For maximum attribution certainty: one small named `window.open` on real youtube.com watch pages; the main page navigates it to the next video when the (blindly timed) target elapses — durations are known from metadata, so timers are computed the same way. The popup can't be script-read (cross-origin) — timing is fire-and-forget. First open requires the Start click (user gesture); user mutes once and YouTube remembers volume per profile. UI shows popup-blocker guidance on first use.
+For maximum attribution certainty: ONE popup opened (user gesture at Start) on `youtube.com/watch_videos?video_ids=…` — YouTube's anonymous-playlist endpoint (≤50 ids) — and YouTube advances through the queue natively. Videos play **full length** (the strongest watch signal); the user mutes once (press M) and the whole session stays muted.
+
+Why not per-video navigation: youtube.com's cross-origin-opener-policy severs the popup handle on load (observed live 2026-07-04) — the named window can't be re-navigated, monitored, or closed afterward. Consequences the UI embraces: the main page tracks progress by wall clock only (estimates), Skip re-syncs the tracker rather than controlling playback, Ban applies from the next shake, and Stop stops tracking while the user closes the popup themselves.
+
+Field result 2026-07-04: embedded views did NOT land in watch history on default Chrome, while popup playback did — hence popup playlist is the default mode and embed is the secondary option gated by the verification wizard.
 
 ### 7c. Attribution verification (first-run wizard)
 

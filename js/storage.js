@@ -23,7 +23,9 @@ export const DEFAULT_KNOBS = {
 
 const DEFAULT_SETTINGS = {
   knobs: { ...DEFAULT_KNOBS },
-  playerMode: 'embed', // embed | popup
+  // popup (playlist) is the default: embedded views don't reach watch history
+  // in browsers that isolate third-party cookies (observed on default Chrome).
+  playerMode: 'popup', // embed | popup
   verified: {}, // { embed: {ok, date}, popup: {ok, date} }
   preflightSeen: false,
   customTopics: [], // [{id, label, queries}]

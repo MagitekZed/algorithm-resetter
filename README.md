@@ -8,9 +8,9 @@ A single-page web tool that seeds your YouTube watch history with a curated-but-
 
 1. Pick up to 5 topic chips (or type your own) and tune the knobs — videos per topic, length range, popularity (deep-cut ↔ viral), recency, watch percentage.
 2. Hit **Shake It Up** to build a queue, veto anything you don't like.
-3. **Start Session**: a muted embedded player auto-plays each video to ~half its length, then advances. Do something else while it runs — the watch time lands in your signed-in YouTube history and steers your recommendations.
+3. **Start Session**: one popup opens with your whole queue as a youtube.com playlist and plays it through — mute it once (press M) and do something else. Every full watch lands in your signed-in YouTube history and steers your recommendations.
 
-For it to count you must be signed in to YouTube in this browser with watch history enabled. A first-run check verifies views are actually landing in your history; if your browser blocks third-party cookies, one click switches to popup mode (plays real youtube.com pages — always counts).
+For it to count you must be signed in to YouTube in this browser with watch history enabled. There's also an embedded mini-player mode (advances at ~half of each video instead of full plays), but it only counts if your browser lets the embed see your YouTube login — a first-run check verifies, and on default Chrome it typically doesn't count, which is why popup playlist is the default.
 
 ## API key setup (~2 minutes, free)
 

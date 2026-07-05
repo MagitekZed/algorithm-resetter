@@ -92,43 +92,45 @@ function durationParam(minMinutes, maxMinutes) {
   return null; // range straddles the API's buckets; rely on post-filtering
 }
 
-const QUERY_SPICE = ['documentary', 'explained', 'deep dive', 'the story of', 'guide', 'how'];
+const QUERY_SPICE = ['documentary', 'explained', 'deep dive', 'guide'];
 
 function publishedAfter(recency) {
   const days = recency === 'month' ? 30 : recency === 'year' ? 365 : 0;
   return days ? new Date(Date.now() - days * 86400 * 1000).toISOString() : null;
 }
 
-// Search one topic and hydrate candidates with duration/view-count metadata.
-// Returns { candidates, query, unitsUsed }.
-export async function searchTopic({ key, topic, knobs }) {
-  let query = topic.queries[Math.floor(Math.random() * topic.queries.length)];
-  if (Math.random() < 0.25) {
-    query += ' ' + QUERY_SPICE[Math.floor(Math.random() * QUERY_SPICE.length)];
-  }
+function pickQuery(topic, exclude) {
+  const pool = topic.queries.filter((q) => !exclude.includes(q));
+  if (pool.length === 0) return null;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
 
-  const onlyBig = knobs.buckets.length > 0 && knobs.buckets.every((b) => b === 'popular' || b === 'viral');
+// One search.list + videos.list round trip. Filters that would empty niche
+// results are the ATTEMPT's job, not hard-coded: order=date is never used
+// (stacking it with q/duration/publishedAfter starves the API's result pool),
+// and embeddable/syndicated restrictions only apply when the videos will
+// actually play in the on-page embed.
+async function runSearch({ key, query, after, order, knobs, needEmbeddable }) {
   const searchParams = {
     key,
     part: 'snippet',
     q: query,
     type: 'video',
     maxResults: '50',
-    videoEmbeddable: 'true',
-    videoSyndicated: 'true',
     safeSearch: 'moderate',
-    order: onlyBig ? 'viewCount' : knobs.recency !== 'any' ? 'date' : 'relevance',
+    order,
   };
+  if (needEmbeddable) {
+    searchParams.videoEmbeddable = 'true';
+    searchParams.videoSyndicated = 'true';
+  }
   const dur = durationParam(knobs.minMinutes, knobs.maxMinutes);
   if (dur) searchParams.videoDuration = dur;
-  const after = publishedAfter(knobs.recency);
   if (after) searchParams.publishedAfter = after;
 
   const search = await apiGet('search', searchParams);
-  const ids = (search.items || [])
-    .map((i) => i.id && i.id.videoId)
-    .filter(Boolean);
-  if (ids.length === 0) return { candidates: [], query, unitsUsed: 100 };
+  const ids = (search.items || []).map((i) => i.id && i.id.videoId).filter(Boolean);
+  if (ids.length === 0) return { hydrated: [], unitsUsed: 100 };
 
   const details = await apiGet('videos', {
     key,
@@ -137,19 +139,17 @@ export async function searchTopic({ key, topic, knobs }) {
     maxResults: '50',
   });
 
-  const minSec = knobs.minMinutes * 60;
-  const maxSec = knobs.maxMinutes * 60;
-  const candidates = [];
+  const hydrated = [];
   for (const v of details.items || []) {
     const durationSec = parseDuration(v.contentDetails && v.contentDetails.duration);
     const rating = v.contentDetails && v.contentDetails.contentRating;
     const ageRestricted = rating && rating.ytRating === 'ytAgeRestricted';
     const live = v.snippet && v.snippet.liveBroadcastContent && v.snippet.liveBroadcastContent !== 'none';
     const embeddable = !v.status || v.status.embeddable !== false;
-    if (ageRestricted || live || !embeddable) continue;
-    if (durationSec < minSec || durationSec > maxSec) continue;
+    if (ageRestricted || live) continue;
+    if (needEmbeddable && !embeddable) continue;
     const viewCount = parseInt((v.statistics && v.statistics.viewCount) || '0', 10) || 0;
-    candidates.push({
+    hydrated.push({
       videoId: v.id,
       title: (v.snippet && v.snippet.title) || '(untitled)',
       channelId: (v.snippet && v.snippet.channelId) || '',
@@ -160,5 +160,80 @@ export async function searchTopic({ key, topic, knobs }) {
       publishedAt: (v.snippet && v.snippet.publishedAt) || '',
     });
   }
-  return { candidates, query, unitsUsed: 101 };
+  return { hydrated, unitsUsed: 101 };
+}
+
+// Search one topic with progressive relaxation: strict first, then widen the
+// upload window, then try a different query angle — stopping as soon as we
+// have enough usable candidates. Each extra attempt costs another ~101 units.
+// Returns { candidates, query, unitsUsed, relaxations }.
+export async function searchTopic({ key, topic, knobs, playerMode }) {
+  const needEmbeddable = playerMode === 'embed';
+  const onlyBig =
+    knobs.buckets.length > 0 && knobs.buckets.every((b) => b === 'popular' || b === 'viral');
+  const order = onlyBig ? 'viewCount' : 'relevance';
+  const after = publishedAfter(knobs.recency);
+  const need = Math.max(6, knobs.videosPerTopic * 3); // picks + bench buffer
+
+  let q1 = pickQuery(topic, []);
+  if (Math.random() < 0.15) {
+    q1 += ' ' + QUERY_SPICE[Math.floor(Math.random() * QUERY_SPICE.length)];
+  }
+  const q2 = pickQuery(topic, [q1]);
+
+  const attempts = [{ query: q1, after, order, note: null }];
+  if (after) {
+    attempts.push({ query: q1, after: null, order, note: 'widened to any upload date' });
+    if (q2) attempts.push({ query: q2, after: null, order, note: 'tried a different search angle' });
+  } else if (q2) {
+    attempts.push({ query: q2, after: null, order, note: 'tried a different search angle' });
+  }
+
+  const minSec = knobs.minMinutes * 60;
+  const maxSec = knobs.maxMinutes * 60;
+  const inStrict = (c) => c.durationSec >= minSec && c.durationSec <= maxSec;
+
+  const seen = new Set();
+  const pool = [];
+  const relaxations = [];
+  let unitsUsed = 0;
+  let usedQuery = q1;
+
+  for (const att of attempts) {
+    if (pool.filter(inStrict).length >= need) break;
+    const { hydrated, unitsUsed: units } = await runSearch({
+      key,
+      query: att.query,
+      after: att.after,
+      order: att.order,
+      knobs,
+      needEmbeddable,
+    });
+    unitsUsed += units;
+    let added = 0;
+    for (const c of hydrated) {
+      if (seen.has(c.videoId)) continue;
+      seen.add(c.videoId);
+      pool.push(c);
+      added++;
+    }
+    if (att.note && added > 0) {
+      relaxations.push(att.note);
+      usedQuery = att.query;
+    }
+  }
+
+  // Strict length range first; if starved, tolerate ±20% around the range.
+  let candidates = pool.filter(inStrict);
+  if (candidates.length < need) {
+    const tolerant = pool.filter(
+      (c) => !inStrict(c) && c.durationSec >= minSec * 0.8 && c.durationSec <= maxSec * 1.2
+    );
+    if (tolerant.length > 0) {
+      candidates = candidates.concat(tolerant);
+      relaxations.push('allowed lengths ±20% outside your range');
+    }
+  }
+
+  return { candidates, query: usedQuery, unitsUsed, relaxations };
 }

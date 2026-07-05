@@ -88,7 +88,9 @@ First-run settings walkthrough: Google Cloud Console → create project → enab
 
 Per selected topic:
 
-1. `search.list` (100 units): `q=` topic query template (occasionally spiced with a random modifier — "documentary", "explained", "deep dive", a year — for entropy), `type=video`, `videoDuration=medium` (4–20 min pre-filter), `videoEmbeddable=true`, `videoSyndicated=true`, `safeSearch=moderate`, `publishedAfter` per recency knob, `order=` `relevance` (default) / `viewCount` (popular-viral) / `date` (recency-tilted), `maxResults=50`.
+1. `search.list` (100 units): `q=` topic query template (small chance of a random modifier for entropy), `type=video`, `videoDuration` mapped from the length knob, `safeSearch=moderate`, `publishedAfter` per recency knob, `order=` `relevance` (default) / `viewCount` (popular-viral only), `maxResults=50`. NEVER `order=date` — stacking it with q/duration/publishedAfter starves the API's result pool (observed live: 0 results for niche topics). `videoEmbeddable`/`videoSyndicated` are applied ONLY in embed mode; driver/popup play on youtube.com where embeddability is irrelevant.
+
+   **Progressive relaxation (fuzzy fill):** if a topic yields too few strict candidates (< 3× videos-per-topic), retry automatically — first with the upload window widened to any date, then with a different query from the topic's pool; finally accept video lengths ±20% outside the user's range (no extra quota — re-filters the fetched pool). Each retry costs ~101 units; every relaxation is reported in the queue notes so the user knows what loosened.
 2. `videos.list` (1 unit, batched ids): `contentDetails` (exact duration → filter to user's range; drop age-restricted via `contentRating.ytRating`), `statistics` (viewCount → popularity bucket), `snippet` (channel), `status` (embeddable).
 3. Post-filter to selected popularity bucket(s) — the search API can't filter by view count, so we over-fetch and filter:
 

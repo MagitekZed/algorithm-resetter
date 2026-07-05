@@ -253,7 +253,7 @@ function wireKnobs() {
 function updateQuotaEstimate() {
   const n = selectedIds.size + ($('knob-wildcard') && $('knob-wildcard').checked ? 1 : 0);
   $('shake-quota').textContent = n
-    ? `≈ ${n * 101} of your 10,000 free daily API units per shake`
+    ? `≈ ${n * 101} of your 10,000 free daily API units per shake (sparse topics may retry, up to 3×)`
     : '';
 }
 
@@ -294,14 +294,18 @@ async function shake() {
 
   try {
     const results = await Promise.allSettled(
-      topics.map((topic) => searchTopic({ key, topic, knobs }))
+      topics.map((topic) => searchTopic({ key, topic, knobs, playerMode: currentMode() }))
     );
 
     const topicResults = [];
     const failures = [];
+    const relaxNotes = [];
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
         topicResults.push({ topic: topics[i], candidates: r.value.candidates });
+        for (const note of r.value.relaxations || []) {
+          relaxNotes.push(`“${topics[i].label}”: ${note} to fill the queue.`);
+        }
       } else {
         failures.push({ topic: topics[i], error: r.reason });
       }
@@ -321,6 +325,7 @@ async function shake() {
       seenVideoIds: storage.seenVideoIds(),
     });
 
+    built.notes.push(...relaxNotes);
     for (const f of failures) {
       built.notes.push(
         `“${f.topic.label}”: search failed (${f.error instanceof ApiError ? f.error.friendly : f.error.message})`
